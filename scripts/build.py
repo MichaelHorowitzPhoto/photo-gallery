@@ -62,7 +62,9 @@ def photo_details(source, captured):
             return value if math.isfinite(value) and value > 0 else None
         except (TypeError, ValueError, ZeroDivisionError, OverflowError):
             return None
-    aperture, shutter, iso, focal = (number(tag) for tag in (33437, 33434, 34855, 37386))
+    aperture, shutter, focal = (number(tag) for tag in (33437, 33434, 37386))
+    # Prefer ISOSpeed, then the older photographic sensitivity field.
+    iso = number(34867) or number(34855)
     if aperture:
         details['aperture'] = f'f/{aperture:g}'
     if shutter:
@@ -74,7 +76,7 @@ def photo_details(source, captured):
     return details
 
 
-def process_photo(path, overrides):
+def process_photo(path, overrides, use_cache=True):
     key = path.relative_to(SOURCE).as_posix()
     settings = overrides.get(key, {})
     digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
@@ -84,7 +86,7 @@ def process_photo(path, overrides):
     cached_thumb = cache_dir / 'thumb.webp'
     cached_full = cache_dir / 'full.webp'
     cached_metadata = cache_dir / 'metadata.json'
-    if cached_thumb.is_file() and cached_full.is_file() and cached_metadata.is_file():
+    if use_cache and cached_thumb.is_file() and cached_full.is_file() and cached_metadata.is_file():
         try:
             metadata = json.loads(cached_metadata.read_text())
             shutil.copyfile(cached_thumb, OUTPUT / 'images/thumbs' / thumb_name)
@@ -119,24 +121,28 @@ def process_photo(path, overrides):
         thumb.save(OUTPUT/'images/thumbs'/thumb_name, 'WEBP', quality=80, method=6)
         large.save(OUTPUT/'images/fulls'/name, 'WEBP', quality=90, method=6)
         metadata = {'width': large.width, 'height': large.height, 'captured': captured, 'details': details}
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cached_metadata.unlink(missing_ok=True)
-        shutil.copyfile(OUTPUT / 'images/thumbs' / thumb_name, cached_thumb)
-        shutil.copyfile(OUTPUT / 'images/fulls' / name, cached_full)
-        cached_metadata.write_text(json.dumps(metadata))
+        if use_cache:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cached_metadata.unlink(missing_ok=True)
+            shutil.copyfile(OUTPUT / 'images/thumbs' / thumb_name, cached_thumb)
+            shutil.copyfile(OUTPUT / 'images/fulls' / name, cached_full)
+            cached_metadata.write_text(json.dumps(metadata))
         return ({'thumb': f'images/thumbs/{thumb_name}', 'full': f'images/fulls/{name}',
                  'alt': settings.get('alt', ''), 'position': settings.get('position', '50% 50%'),
                  **metadata, 'pin': settings.get('pin') if type(settings.get('pin')) is int and settings['pin'] > 0 else None}, False)
 
 
-def build(workers):
+def build(workers, use_cache=True):
     overrides = json.loads((ROOT / 'photo-settings.json').read_text())
     photos = []
     paths = sorted(path for path in SOURCE.rglob('*')
                    if path.is_file() and path.suffix.lower() in SUPPORTED)
+    found = len(paths)
+    paths = [path for path in paths
+             if overrides.get(path.relative_to(SOURCE).as_posix(), {}).get('excluded') is not True]
     total = len(paths)
     started = time.monotonic()
-    print(f'Found {total} photographs. Preparing output...', flush=True)
+    print(f'Found {found} photographs. Including {total}, excluding {found - total}. Preparing output...', flush=True)
     # Fresh output means deleting a source photo also removes its published copies.
     if OUTPUT.exists():
         shutil.rmtree(OUTPUT)
@@ -147,7 +153,7 @@ def build(workers):
     print(f'Processing with {workers} worker(s).', flush=True)
     photos = [None] * total
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {executor.submit(process_photo, path, overrides): (index, path)
+        futures = {executor.submit(process_photo, path, overrides, use_cache): (index, path)
                    for index, path in enumerate(paths)}
         for completed, future in enumerate(as_completed(futures), 1):
             index, path = futures[future]
@@ -174,7 +180,8 @@ if __name__ == '__main__':
     default_workers = 1 if os.environ.get('CI') else min(4, os.cpu_count() or 1)
     parser.add_argument('--workers', type=int, default=default_workers,
                         help=f'Number of photos to process at once (default: {default_workers})')
+    parser.add_argument('--no-cache', action='store_true', help='Build images without reading or writing the cache')
     args = parser.parse_args()
     if args.workers < 1:
         parser.error('--workers must be at least 1')
-    build(args.workers)
+    build(args.workers, use_cache=not args.no_cache)

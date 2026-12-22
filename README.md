@@ -49,6 +49,10 @@ Edit `photo-settings.json`, using paths relative to `originals/`:
 
 Position is horizontal then vertical, from 0% (left/top) to 100% (right/bottom). The default is centered. Thumbnails preserve the source proportions and CSS crops them inside uniform tiles, so changing the focal point does not require a separate manually cropped image. The enlarged photograph always shows the complete frame.
 
+## Choose which photos appear
+
+Open `photo-selection.html` in your browser, choose the `originals` folder, and load the current `photo-settings.json`. Click photos to include or exclude them, download the updated settings, and replace the project’s `photo-settings.json` with that download. Rebuild the site to apply your selection. Originals are kept, so excluded photos can be included again later.
+
 ## Change the appearance or contact
 
 - `site/style.css`: columns, tile ratio, spacing, and colors.

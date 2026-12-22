@@ -12,9 +12,31 @@
     "position": "50% 53%"
   },
   "064A0006.jpeg": {
-    "position": "50% 81%"
+    "position": "50% 81%",
+    "excluded": true
   },
   "064A0333.jpeg": {
     "position": "50% 26%"
+  },
+  "064A0038.jpeg": {
+    "excluded": true
+  },
+  "064A6498.jpeg": {
+    "excluded": true
+  },
+  "064A6521.jpeg": {
+    "excluded": true
+  },
+  "064A9223.jpeg": {
+    "excluded": true
+  },
+  "IMG_0921.jpeg": {
+    "excluded": true
+  },
+  "IMG_9447.jpeg": {
+    "excluded": true
+  },
+  "064A9592.jpeg": {
+    "excluded": true
   }
 }

@@ -59,8 +59,13 @@ function show(index) {
     const content = document.createElement('span'); content.textContent = value;
     row.append(name, content); return row;
   }));
-  infoToggle.hidden = !entries.length;
-  if (!entries.length) closeInfo();
+  if (!entries.length && closeInfo.isPinned()) {
+    const message = document.createElement('p');
+    message.textContent = 'No photo information available.';
+    photoInfo.append(message);
+  }
+  infoToggle.hidden = !entries.length && !closeInfo.isPinned();
+  if (!entries.length && !closeInfo.isPinned()) closeInfo();
   cancelFullImage();
   const request = ++imageRequest;
   imageStatus.textContent = '';
@@ -379,6 +384,8 @@ function setupPanel(dock, delay = 0) {
     trigger.focus({preventScroll:true});
   });
   function dismissOutside(event) {
+    if (dock === infoToggle.parentElement && pinned &&
+        event.target.closest('#previous, #next')) return;
     if (!dock.contains(event.target)) close();
   }
   document.addEventListener('click', dismissOutside);
@@ -390,5 +397,6 @@ function setupPanel(dock, delay = 0) {
       close();
     }
   });
+  close.isPinned = () => pinned;
   return close;
 }
