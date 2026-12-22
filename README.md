@@ -1,6 +1,6 @@
 # Michael Horowitz — photography
 
-A minimal gallery: a Featured order with pinned photos followed by random photos, plus Random and Newest options, edge-to-edge 4:3 tiles, full-photo viewer, and a small email button. One column on phones, two on tablets and typical laptops, three on wide screens. Native lazy loading delays offscreen photographs. No tracking, database, or server required.
+A minimal gallery: a Featured order with pinned photos followed by random photos, plus Random and Newest options, edge-to-edge photos at their original proportions, full-photo viewer, and a small email button. Photos flow into masonry columns on larger screens and a single column on phones. Native lazy loading delays offscreen photographs. No tracking, database, or server required.
 
 ## Open the prototype
 
