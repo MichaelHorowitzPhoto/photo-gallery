@@ -111,10 +111,15 @@ function transition(tile, exiting) {
   };
 }
 
+let openedWithPointer = false;
+document.addEventListener('keydown', () => {
+  document.querySelectorAll('.returning-from-viewer').forEach(tile => tile.classList.remove('returning-from-viewer'));
+});
 gallery.addEventListener('click', event => {
   const button = event.target.closest('.photo');
   if (!button || closing) return;
   opener = button;
+  openedWithPointer = event.detail !== 0;
   show(Number(button.dataset.index));
   viewer.showModal();
   if (displayed === active) transition(button, false);
@@ -150,7 +155,14 @@ viewer.addEventListener('close', () => {
   neighbors = [];
   imageRequest++;
   viewerImage.replaceChildren();
-  opener?.focus({preventScroll:true});
+  if (opener) {
+    if (openedWithPointer) {
+      opener.classList.add('returning-from-viewer');
+      const focusedTile = opener;
+      focusedTile.addEventListener('blur', () => focusedTile.classList.remove('returning-from-viewer'), {once:true});
+    }
+    opener.focus({preventScroll:true});
+  }
 });
 viewer.addEventListener('keydown', event => {
   if (closing) return;
