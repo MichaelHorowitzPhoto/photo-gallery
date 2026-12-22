@@ -2,10 +2,11 @@
 const gallery = document.querySelector('#gallery');
 const status = document.querySelector('#status');
 const viewer = document.querySelector('#viewer');
-const full = document.querySelector('#full');
+const viewerImage = document.querySelector('#viewer-image');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let imageRequest = 0, displayed = -1, closing = false;
+let animations = [], hiddenTile;
 const imageStatus = document.querySelector('#image-status');
-const toggle = document.querySelector('#contact-toggle');
-const contact = document.querySelector('#contact');
 const infoToggle = document.querySelector('#info-toggle');
 const photoInfo = document.querySelector('#photo-info');
 let photos = [], active = 0, opener, neighbors = [];
@@ -21,6 +22,7 @@ function featuredOrder(items) {
   return pinned.concat(shuffle(items.filter(photo=>!Number.isInteger(photo.pin)||photo.pin<=0)));
 }
 function show(index) {
+  if (closing) return;
   active = (index + photos.length) % photos.length;
   const photo = photos[active];
   const details = photo.details || {};
@@ -33,39 +35,125 @@ function show(index) {
     row.append(name, content); return row;
   }));
   infoToggle.hidden = !entries.length;
-  if (!entries.length) { photoInfo.hidden = true; infoToggle.setAttribute('aria-expanded', 'false'); }
-  imageStatus.textContent = 'Loading…';
-  full.alt = photo.alt || 'Wildlife photograph by Michael Horowitz';
-  full.onload = () => {
-    imageStatus.textContent = '';
-    if (!viewer.open || photos.length < 2) return;
+  if (!entries.length) closeInfo();
+  const request = ++imageRequest;
+  imageStatus.textContent = '';
+  stopMotion();
+  const tile = gallery.children[active];
+  const thumb = tile.querySelector('img');
+  const alt = photo.alt || 'Wildlife photograph by Michael Horowitz';
+  // Commit the aspect ratio and decoded pixels together, never a blank frame.
+  function display(image) {
+    image.alt = alt;
+    viewerImage.style.setProperty('--image-ratio', (photo.width || 4) / (photo.height || 3));
+    viewerImage.replaceChildren(image);
+    displayed = active;
+  }
+  const image = neighbors.find(item => item.getAttribute('src') === photo.full) || new Image();
+  if (!image.src) image.src = photo.full;
+  if (!viewer.open && thumb.naturalWidth) {
+    const preview = thumb.cloneNode();
+    preview.loading = 'eager';
+    display(preview);
+  } else {
+    const preview = new Image();
+    preview.src = photo.thumb;
+    preview.decode().then(() => {
+      if (request === imageRequest && displayed !== active) display(preview);
+    }).catch(() => {});
+  }
+  image.decode().then(() => {
+    if (request !== imageRequest || !viewer.open) return;
+    display(image);
+    if (photos.length < 2) return;
     const urls = new Set([-1, 1].map(offset => photos[(active + offset + photos.length) % photos.length].full));
     urls.delete(photo.full);
     neighbors = Array.from(urls, url => {
-      const image = new Image();
-      image.fetchPriority = 'low';
-      image.src = url;
-      return image;
+      const neighbor = new Image();
+      neighbor.fetchPriority = 'low';
+      neighbor.src = url;
+      return neighbor;
     });
-  };
-  full.onerror = () => { imageStatus.textContent = 'This photograph could not load. Try another.'; };
-  full.src = photo.full;
+  }).catch(() => {
+    if (request === imageRequest && viewer.open) imageStatus.textContent = 'Full-size photograph could not load. Try another.';
+  });
 }
+function stopMotion() {
+  for (const animation of animations) animation.cancel();
+  animations = [];
+  hiddenTile?.classList.remove('in-viewer');
+  hiddenTile = null;
+}
+
+function transition(tile, exiting) {
+  // Sample an interrupted opening before resetting to measure the unscaled frame.
+  const current = getComputedStyle(viewerImage).transform;
+  const shade = getComputedStyle(viewer).backgroundColor;
+  stopMotion();
+  const frame = viewerImage.getBoundingClientRect();
+  const rect = tile?.getBoundingClientRect();
+  if (reducedMotion.matches || !rect?.width || !frame.width || rect.bottom <= 0 || rect.top >= innerHeight) {
+    if (exiting) viewer.close();
+    return;
+  }
+  hiddenTile = tile;
+  tile.classList.add('in-viewer');
+  const x = rect.left - frame.left + (rect.width - frame.width) / 2;
+  const y = rect.top - frame.top + (rect.height - frame.height) / 2;
+  const small = 'translate(' + x + 'px,' + y + 'px) scale(' + rect.width/frame.width + ',' + rect.height/frame.height + ')';
+  const timing = {duration: exiting ? 220 : 270, easing:'cubic-bezier(.25,.75,.25,1)', fill:'both'};
+  const move = viewerImage.animate({transform: exiting ? [current, small] : [small, 'none']}, timing);
+  animations = [move, viewer.animate({backgroundColor: exiting ? [shade, 'transparent'] : ['transparent', shade]}, timing)];
+  move.onfinish = () => {
+    if (animations[0] !== move) return;
+    if (exiting) viewer.close();
+    stopMotion();
+  };
+}
+
 gallery.addEventListener('click', event => {
   const button = event.target.closest('.photo');
-  if (!button) return;
+  if (!button || closing) return;
   opener = button;
   show(Number(button.dataset.index));
   viewer.showModal();
-  document.querySelector('#close').focus();
+  if (displayed === active) transition(button, false);
 });
-infoToggle.onclick = () => { photoInfo.hidden = !photoInfo.hidden; infoToggle.setAttribute('aria-expanded', String(!photoInfo.hidden)); };
-document.querySelector('#close').onclick = () => viewer.close();
+function closeViewer() {
+  if (closing || !viewer.open) return;
+  closing = true;
+  imageRequest++;
+  closeInfo();
+  viewer.classList.add('closing');
+  const target = gallery.children[displayed];
+  if (target) {
+    opener = target;
+    const rect = target.getBoundingClientRect();
+    // Move the gallery behind the opaque viewer before measuring the return path.
+    if (rect.top < 0 || rect.bottom > innerHeight) {
+      target.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    }
+  }
+  transition(target, true);
+}
+document.querySelector('#close').onclick = closeViewer;
+viewer.addEventListener('cancel', event => { event.preventDefault(); closeViewer(); });
 document.querySelector('#previous').onclick = () => show(active - 1);
 document.querySelector('#next').onclick = () => show(active + 1);
-viewer.addEventListener('click', event => { if (event.target === viewer) viewer.close(); });
-viewer.addEventListener('close', () => { photoInfo.hidden = true; infoToggle.setAttribute('aria-expanded', 'false'); neighbors = []; full.removeAttribute('src'); opener?.focus({preventScroll:true}); });
+viewer.addEventListener('click', event => { if (event.target === viewer) closeViewer(); });
+viewer.addEventListener('close', () => {
+  stopMotion();
+  viewer.classList.remove('closing');
+  closing = false;
+  displayed = -1;
+  closeInfo();
+  neighbors = [];
+  imageRequest++;
+  viewerImage.replaceChildren();
+  opener?.focus({preventScroll:true});
+});
 viewer.addEventListener('keydown', event => {
+  if (closing) return;
   if (event.key === 'ArrowLeft') {event.preventDefault(); show(active - 1);}
   if (event.key === 'ArrowRight') {event.preventDefault(); show(active + 1);}
 });
@@ -77,10 +165,6 @@ viewer.addEventListener('touchend', event => {
   if(Math.abs(dx)>65 && Math.abs(dx)>Math.abs(dy)*1.5) show(active + (dx<0?1:-1));
   touchStart=null;
 },{passive:true});
-function hideContact(){contact.hidden=true;toggle.setAttribute('aria-expanded','false');}
-toggle.onclick=()=>{contact.hidden=!contact.hidden;toggle.setAttribute('aria-expanded',String(!contact.hidden));};
-document.addEventListener('click',event=>{if(!contact.contains(event.target)&&!toggle.contains(event.target))hideContact();});
-document.addEventListener('keydown',event=>{if(event.key==='Escape')hideContact();});
 function layoutGallery(){
     const style=getComputedStyle(gallery);
     const columns=style.gridTemplateColumns.split(' ').filter(Boolean);
@@ -92,29 +176,85 @@ function layoutGallery(){
     });
 }
 new ResizeObserver(layoutGallery).observe(gallery);
+// A failed thumbnail stays broken when its tile is reused after sorting.
+function loadThumbnail(img, src) {
+  const delays = [300, 1200];
+  function retry() {
+    const delay = delays.shift();
+    if (delay === undefined) {
+      img.removeEventListener('error', retry);
+      return;
+    }
+    setTimeout(() => {
+      if (img.isConnected && !img.naturalWidth) img.src = src;
+    }, delay);
+  }
+  img.addEventListener('error', retry);
+  img.classList.add('loading');
+  img.addEventListener('load', async () => {
+    img.removeEventListener('error', retry);
+    // A sort can interrupt decode even though the image has loaded.
+    await img.decode().catch(() => {});
+    img.classList.remove('loading');
+  }, {once:true});
+  img.src = src;
+}
+
+const tiles = new WeakMap();
 function renderGallery(){
     const fragment=document.createDocumentFragment();
     photos.forEach((photo,index)=>{
-      const button=document.createElement('button');button.className='photo';button.dataset.index=index;
-      button.setAttribute('aria-label',`Open photograph ${index+1}`);
-      const img=document.createElement('img');img.src=photo.thumb;img.alt=photo.alt||'';
-      const width=photo.width||4, height=photo.height||3, ratio=width/height;
-      button.style.setProperty('--ratio', ratio);
-      img.width=width;img.height=height;img.loading=index<4?'eager':'lazy';img.decoding='async';
-      img.style.objectPosition=photo.position||'50% 50%';
-      button.append(img);fragment.append(button);
+      let button = tiles.get(photo);
+      if (!button) {
+        button = document.createElement('button');
+        button.className = 'photo';
+        const img = document.createElement('img');
+        img.width = photo.width || 4;
+        img.height = photo.height || 3;
+        button.style.setProperty('--ratio', img.width / img.height);
+        img.alt = photo.alt || '';
+        img.style.objectPosition = photo.position || '50% 50%';
+        img.loading = index < 4 ? 'eager' : 'lazy';
+        img.decoding = 'async';
+        loadThumbnail(img, photo.thumb);
+        button.append(img);
+        tiles.set(photo, button);
+      }
+      button.dataset.index = index;
+      button.setAttribute('aria-label', `Open photograph ${index+1}`);
+      fragment.append(button);
     });
     gallery.replaceChildren(fragment);
     layoutGallery();
 }
 document.querySelector('#sort-controls').addEventListener('click',event=>{
   const button=event.target.closest('button[data-sort]');
-  if(!button || button.getAttribute('aria-pressed')==='true') return;
-  if(button.dataset.sort==='newest') photos.sort((a,b)=>(b.captured||0)-(a.captured||0)||a.full.localeCompare(b.full));
-  else if(button.dataset.sort==='featured') photos=featuredOrder(photos);
-  else shuffle(photos);
-  document.querySelectorAll('[data-sort]').forEach(control=>control.setAttribute('aria-pressed',String(control===button)));
-  renderGallery();
+  if (!button) return;
+  if (button.getAttribute('aria-pressed') === 'true') {
+    window.scrollTo({top:0, behavior:'instant'});
+    return;
+  }
+  function reorder() {
+    if(button.dataset.sort==='newest') photos.sort((a,b)=>(b.captured||0)-(a.captured||0)||a.full.localeCompare(b.full));
+    else if(button.dataset.sort==='featured') photos=featuredOrder(photos);
+    else shuffle(photos);
+    document.querySelectorAll('[data-sort]').forEach(control=>control.setAttribute('aria-pressed',String(control===button)));
+    renderGallery();
+    window.scrollTo({top:0, behavior:'instant'});
+  }
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    reorder();
+    return;
+  }
+  document.startViewTransition(() => {
+    reorder();
+    // Keep the previous frame visible while the first screen of thumbnails decodes.
+    const visible = [...gallery.querySelectorAll('img')].filter(img => img.getBoundingClientRect().top < innerHeight);
+    return Promise.race([
+      Promise.allSettled(visible.map(img => img.decode())),
+      new Promise(resolve => setTimeout(resolve, 180))
+    ]);
+  });
 });
 async function loadGallery(){
   try {
@@ -132,3 +272,63 @@ async function loadGallery(){
   } catch(error) { status.textContent='The photographs could not load. Please refresh to try again.'; }
 }
 loadGallery();
+
+let closeActivePanel;
+const closeInfo = setupPanel(infoToggle.parentElement, 150);
+for (const dock of document.querySelectorAll('.floating-action')) setupPanel(dock);
+
+function setupPanel(dock, delay = 0) {
+  const trigger = dock.querySelector('button');
+  const panel = document.getElementById(trigger.getAttribute('aria-controls'));
+  let pinned = false;
+  let hoverTimer;
+
+  function close() {
+    clearTimeout(hoverTimer);
+    pinned = false;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (closeActivePanel === close) closeActivePanel = null;
+  }
+
+  function open() {
+    if (!panel.hidden) return;
+    closeActivePanel?.();
+    closeActivePanel = close;
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+  }
+
+  trigger.addEventListener('pointerenter', event => {
+    if (event.pointerType !== 'mouse' || !panel.hidden) return;
+    if (delay) hoverTimer = setTimeout(open, delay);
+    else open();
+  });
+  dock.addEventListener('pointerleave', () => {
+    if (!pinned && !panel.contains(document.activeElement)) close();
+  });
+  trigger.addEventListener('click', () => {
+    clearTimeout(hoverTimer);
+    if (pinned) return close();
+    open();
+    pinned = true;
+  });
+  panel.addEventListener('click', event => {
+    if (!event.target.closest('[data-sort]')) return;
+    close();
+    trigger.focus({preventScroll:true});
+  });
+  function dismissOutside(event) {
+    if (!dock.contains(event.target)) close();
+  }
+  document.addEventListener('click', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !panel.hidden) {
+      event.preventDefault();
+      if (panel.contains(document.activeElement)) trigger.focus({preventScroll:true});
+      close();
+    }
+  });
+  return close;
+}
