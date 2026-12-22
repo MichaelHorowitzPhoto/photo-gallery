@@ -9,7 +9,14 @@ let animations = [], hiddenTile;
 const imageStatus = document.querySelector('#image-status');
 const infoToggle = document.querySelector('#info-toggle');
 const photoInfo = document.querySelector('#photo-info');
-let photos = [], active = 0, opener, neighbors = [];
+let photos = [], active = 0, opener;
+let fullTimer, fullController, displayedUrl;
+
+function cancelFullImage() {
+  clearTimeout(fullTimer);
+  fullController?.abort();
+  fullController = null;
+}
 function shuffle(items) {
   for (let i = items.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -21,6 +28,24 @@ function featuredOrder(items) {
   const pinned=items.filter(photo=>Number.isInteger(photo.pin)&&photo.pin>0).sort((a,b)=>a.pin-b.pin||a.full.localeCompare(b.full));
   return pinned.concat(shuffle(items.filter(photo=>!Number.isInteger(photo.pin)||photo.pin<=0)));
 }
+// Keep decoded previews close at hand even when their grid tiles are offscreen.
+const previews = new Map();
+function preparePreview(url, priority) {
+  let entry = previews.get(url);
+  if (!entry) {
+    const image = new Image();
+    image.fetchPriority = priority;
+    image.src = url;
+    entry = {image, ready: image.decode()};
+    previews.set(url, entry);
+    entry.ready.catch(() => {
+      if (previews.get(url) === entry) previews.delete(url);
+    });
+  }
+  entry.image.fetchPriority = priority;
+  return entry;
+}
+
 function show(index) {
   if (closing) return;
   active = (index + photos.length) % photos.length;
@@ -36,6 +61,7 @@ function show(index) {
   }));
   infoToggle.hidden = !entries.length;
   if (!entries.length) closeInfo();
+  cancelFullImage();
   const request = ++imageRequest;
   imageStatus.textContent = '';
   stopMotion();
@@ -43,40 +69,58 @@ function show(index) {
   const thumb = tile.querySelector('img');
   const alt = photo.alt || 'Wildlife photograph by Michael Horowitz';
   // Commit the aspect ratio and decoded pixels together, never a blank frame.
-  function display(image) {
+  function display(image, url = null) {
     image.alt = alt;
     viewerImage.style.setProperty('--image-ratio', (photo.width || 4) / (photo.height || 3));
     viewerImage.replaceChildren(image);
+    if (displayedUrl) URL.revokeObjectURL(displayedUrl);
+    displayedUrl = url;
     displayed = active;
   }
-  const image = neighbors.find(item => item.getAttribute('src') === photo.full) || new Image();
-  if (!image.src) image.src = photo.full;
+  const adjacent = new Set([-1, 1].map(offset =>
+    photos[(active + offset + photos.length) % photos.length].thumb));
+  adjacent.delete(photo.thumb);
+  for (const url of previews.keys()) {
+    if (url !== photo.thumb && !adjacent.has(url)) previews.delete(url);
+  }
   if (!viewer.open && thumb.naturalWidth) {
     const preview = thumb.cloneNode();
     preview.loading = 'eager';
     display(preview);
   } else {
-    const preview = new Image();
-    preview.src = photo.thumb;
-    preview.decode().then(() => {
-      if (request === imageRequest && displayed !== active) display(preview);
+    const preview = preparePreview(photo.thumb, 'high');
+    preview.ready.then(() => {
+      if (request === imageRequest && viewer.open && displayed !== active) display(preview.image);
     }).catch(() => {});
   }
-  image.decode().then(() => {
-    if (request !== imageRequest || !viewer.open) return;
-    display(image);
-    if (photos.length < 2) return;
-    const urls = new Set([-1, 1].map(offset => photos[(active + offset + photos.length) % photos.length].full));
-    urls.delete(photo.full);
-    neighbors = Array.from(urls, url => {
-      const neighbor = new Image();
-      neighbor.fetchPriority = 'low';
-      neighbor.src = url;
-      return neighbor;
-    });
-  }).catch(() => {
-    if (request === imageRequest && viewer.open) imageStatus.textContent = 'Full-size photograph could not load. Try another.';
-  });
+  async function loadFullImage() {
+    const controller = new AbortController();
+    fullController = controller;
+    let url;
+    try {
+      const response = await fetch(photo.full, {signal: controller.signal});
+      if (!response.ok) throw new Error('Image unavailable');
+      url = URL.createObjectURL(await response.blob());
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (request !== imageRequest || !viewer.open) return;
+      display(image, url);
+      url = null; // The viewer owns this URL until the next swap or close.
+    } catch {
+      if (!controller.signal.aborted && request === imageRequest && viewer.open) {
+        imageStatus.textContent = 'Full-size photograph could not load. Try another.';
+      }
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+      if (fullController === controller) fullController = null;
+    }
+  }
+
+  // Open immediately from the grid. Briefly wait for navigation to settle.
+  if (viewer.open) fullTimer = setTimeout(loadFullImage, 150);
+  else loadFullImage();
+  for (const url of adjacent) preparePreview(url, 'low');
 }
 function stopMotion() {
   for (const animation of animations) animation.cancel();
@@ -127,6 +171,7 @@ gallery.addEventListener('click', event => {
 function closeViewer() {
   if (closing || !viewer.open) return;
   closing = true;
+  cancelFullImage();
   imageRequest++;
   closeInfo();
   viewer.classList.add('closing');
@@ -152,7 +197,10 @@ viewer.addEventListener('close', () => {
   closing = false;
   displayed = -1;
   closeInfo();
-  neighbors = [];
+  cancelFullImage();
+  if (displayedUrl) URL.revokeObjectURL(displayedUrl);
+  displayedUrl = null;
+  previews.clear();
   imageRequest++;
   viewerImage.replaceChildren();
   if (opener) {
